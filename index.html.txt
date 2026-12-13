@@ -1,0 +1,363 @@
+
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Centre de controle - Space Lander</title>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.0.1/socket.io.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+    <style>
+        body {
+            font-family: sans-serif;
+            background: #1a1a1a;
+            color: white;
+            text-align: center;
+        }
+
+        .panel {
+            display: flex;
+            justify-content: space-around;
+            margin: 20px;
+        }
+
+        .card {
+            background: #333;
+            padding: 20px;
+            border-radius: 10px;
+            width: 30%;
+        }
+
+        canvas {
+            background: #000;
+            border: 1px solid #555;
+            margin-top: 10px;
+        }
+
+        button {
+            padding: 10px;
+            font-size: 16px;
+            margin-top: 10px;
+            cursor: pointer;
+            border-radius: 5px;
+            border: none;
+            color: white;
+        }
+
+        .status-FLYING {
+            color: cyan;
+        }
+
+        .status-SUCCESS {
+            color: lime;
+        }
+
+        .status-FAILURE {
+            color: red;
+        }
+
+        input[type="number"] {
+            padding: 5px;
+            background: #444;
+            color: white;
+            border: 1px solid #555;
+            border-radius: 3px;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h1>🚀 Centre de controle de l'atterrisseur</h1>
+
+    <div class="panel">
+
+        <!-- Telemetrie et configuration -->
+        <div class="card">
+
+            <h3>Telemetrie et configuration</h3>
+
+            <h2 id="statusText" class="status-IDLE">EN ATTENTE</h2>
+
+            <p>
+                Altitude :
+                <span id="alt">0</span> m
+                |
+                Carburant :
+                <span id="fuel">0</span> %
+            </p>
+
+            <p>
+                Vitesse verticale :
+                <span id="vy">0</span> m/s
+                |
+                Vitesse horizontale :
+                <span id="vx">0</span> m/s
+            </p>
+
+            <!-- Parametres de la mission -->
+            <div style="background: #222; padding: 10px; border-radius: 5px; text-align: left; font-size: 13px; margin-bottom: 15px;">
+
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+
+                    <div>
+                        <label>Gravite (m/s²) :</label><br>
+                        <input type="number" id="paramGravity" value="1.0" step="0.1" min="0.1" style="width: 90%;">
+                    </div>
+
+                    <div>
+                        <label>Carburant initial :</label><br>
+                        <input type="number" id="paramFuel" value="100" min="1" style="width: 90%;">
+                    </div>
+
+                    <div>
+                        <label>Altitude initiale (m) :</label><br>
+                        <input type="number" id="paramAltitude" value="30" min="10" max="100" style="width: 90%;">
+                    </div>
+
+                    <div>
+                        <label>Vitesse max. d'atterrissage :</label><br>
+                        <input type="number" id="paramMaxSpeed" value="3.0" step="0.5" min="0.5" style="width: 90%;">
+                    </div>
+
+                    <div>
+                        <label>Vitesse max. de montee :</label><br>
+                        <input type="number" id="paramMaxAscent" value="5.0" step="0.5" min="0.5" style="width: 90%;">
+                    </div>
+
+                    <div>
+                        <label>Vitesse max. de descente :</label><br>
+                        <input type="number" id="paramMaxDescent" value="5.0" step="0.5" min="0.5" style="width: 90%;">
+                    </div>
+
+                    <div style="grid-column: span 2;">
+                        <label>Vitesse horizontale maximale :</label><br>
+                        <input type="number" id="paramMaxHorizontal" value="5.0" step="0.5" min="0.5" style="width: 90%;">
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Boutons de commande -->
+            <button onclick="startMission()" style="background: green; width: 100%;">
+                DEMARRER LA MISSION
+            </button>
+
+            <button onclick="abortMission()" style="background: red; width: 100%;">
+                ABANDONNER LA MISSION
+            </button>
+
+        </div>
+
+        <!-- Radar -->
+        <div class="card">
+
+            <h3>Radar en temps reel</h3>
+
+            <canvas id="radar" width="300" height="250"></canvas>
+
+        </div>
+
+        <!-- Historique -->
+        <div class="card">
+
+            <h3>Historique des missions</h3>
+
+            <ul id="historyList" style="text-align: left; font-size: 14px; list-style-type: none; padding: 0;"></ul>
+
+        </div>
+
+    </div>
+
+    <script>
+
+        const socket = io();
+
+        // Correspondance entre les etats numeriques et les textes affiches
+        const stateMap = {
+            0: "EN ATTENTE",
+            1: "EN VOL",
+            2: "ATTERRISSAGE REUSSI",
+            3: "MISSION ECHOUEE"
+        };
+
+        const statusClassMap = {
+            0: "status-IDLE",
+            1: "status-FLYING",
+            2: "status-SUCCESS",
+            3: "status-FAILURE"
+        };
+
+        // Configuration du radar
+        const ctx = document.getElementById('radar').getContext('2d');
+
+        const chart = new Chart(ctx, {
+            type: 'scatter',
+
+            data: {
+                datasets: [
+                    {
+                        label: 'Atterrisseur',
+                        data: [{x: 0, y: 0}],
+                        backgroundColor: 'cyan',
+                        pointRadius: 6
+                    },
+                    {
+                        label: 'Cible',
+                        data: [{x: 0, y: 0}],
+                        backgroundColor: 'red',
+                        pointRadius: 8,
+                        pointStyle: 'triangle'
+                    }
+                ]
+            },
+
+            options: {
+                scales: {
+                    // Limites physiques : X de -30 a 30 et altitude de 0 a 100
+                    x: {
+                        min: -30,
+                        max: 30,
+                        title: {
+                            display: true,
+                            text: 'Position horizontale (m)'
+                        }
+                    },
+
+                    y: {
+                        min: 0,
+                        max: 100,
+                        title: {
+                            display: true,
+                            text: 'Altitude (m)'
+                        }
+                    }
+                },
+
+                animation: false
+            }
+        });
+
+        // Reception des donnees de telemetrie
+        socket.on('telemetry', function(data) {
+
+            let statusStr = stateMap[data.state] || "INCONNU";
+
+            let statusEl = document.getElementById('statusText');
+
+            statusEl.innerText = statusStr;
+            statusEl.className = statusClassMap[data.state] || "";
+
+            document.getElementById('alt').innerText = data.alt.toFixed(1);
+            document.getElementById('fuel').innerText = data.fuel.toFixed(0);
+            document.getElementById('vy').innerText = data.vy.toFixed(1);
+            document.getElementById('vx').innerText = data.vx.toFixed(1);
+
+            // Position de l'atterrisseur
+            chart.data.datasets[0].data[0] = {
+                x: data.posX,
+                y: data.alt
+            };
+
+            // Position de la cible
+            chart.data.datasets[1].data[0] = {
+                x: data.targetX,
+                y: 0
+            };
+
+            chart.update();
+        });
+
+        // Fin de la mission : actualiser l'historique
+        socket.on('mission_ended', function(data) {
+            loadHistory();
+        });
+
+        // Demarrer une nouvelle mission
+        function startMission() {
+
+            const params = {
+                gravity: parseFloat(document.getElementById('paramGravity').value),
+                fuel: parseFloat(document.getElementById('paramFuel').value),
+                altitude: parseFloat(document.getElementById('paramAltitude').value),
+                maxSpeed: parseFloat(document.getElementById('paramMaxSpeed').value),
+                maxAscent: parseFloat(document.getElementById('paramMaxAscent').value),
+                maxDescent: parseFloat(document.getElementById('paramMaxDescent').value),
+                maxHorizontal: parseFloat(document.getElementById('paramMaxHorizontal').value)
+            };
+
+            fetch('/api/start', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(params)
+            })
+            .then(response => response.json())
+            .then(data => {
+                console.log("Reponse du serveur :", data);
+            })
+            .catch(error => {
+                console.error("Erreur lors du demarrage :", error);
+                alert("Impossible de demarrer la mission.");
+            });
+        }
+
+        // Abandonner la mission
+        function abortMission() {
+
+            fetch('/api/abort', {
+                method: 'POST'
+            })
+            .then(response => response.json())
+            .then(data => {
+                console.log("Mission abandonnee :", data);
+            })
+            .catch(error => {
+                console.error("Erreur lors de l'abandon :", error);
+                alert("Impossible d'abandonner la mission.");
+            });
+        }
+
+        // Charger l'historique des missions
+        function loadHistory() {
+
+            fetch('/api/history')
+                .then(response => response.json())
+                .then(data => {
+
+                    let list = document.getElementById('historyList');
+
+                    list.innerHTML = '';
+
+                    data.forEach(row => {
+
+                        let color = row[1] === "REUSSITE" ? "lime" : "red";
+
+                        let resultText = row[1] === "REUSSITE"
+                            ? "REUSSITE"
+                            : "ECHEC";
+
+                        list.innerHTML += `
+                            <li style="color:${color}">
+                                ${row[0].substring(5,16)}
+                                | ${resultText}
+                                | Score : ${row[2]} m
+                            </li>
+                        `;
+                    });
+                })
+                .catch(error => {
+                    console.error("Erreur lors du chargement de l'historique :", error);
+                });
+        }
+
+        // Charger l'historique au demarrage de la page
+        loadHistory();
+
+    </script>
+
+</body>
+</html>
